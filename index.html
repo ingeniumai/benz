@@ -1,0 +1,753 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Карта АЗС Краснодара — Наличие топлива</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+  <style>
+    :root {
+      --bg-glass: rgba(255, 255, 255, 0.92);
+      --text-main: #0f172a;
+      --text-muted: #64748b;
+      --border: rgba(15, 23, 42, 0.08);
+      --green: #16a34a;
+      --green-bg: #dcfce7;
+      --red: #dc2626;
+      --red-bg: #fee2e2;
+      --amber: #d97706;
+      --amber-bg: #fef3c7;
+      --gray: #64748b;
+      --gray-bg: #f1f5f9;
+      --accent: #2563eb;
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      color: var(--text-main);
+      background: #e2e8f0;
+      overflow: hidden;
+    }
+
+    #map { width: 100%; height: 100%; }
+
+    /* Top floating controls */
+    .top-panel {
+      position: fixed;
+      top: 10px; left: 10px; right: 10px;
+      z-index: 10;
+      background: var(--bg-glass);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 10px 12px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+      max-width: 680px;
+      margin: 0 auto;
+    }
+
+    .header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .title {
+      font-weight: 700;
+      font-size: 15px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stats-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--gray-bg);
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .refresh-btn {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text-main);
+      border-radius: 10px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .refresh-btn:active { transform: scale(0.96); }
+
+    .chips-scroll {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding-bottom: 2px;
+    }
+    .chips-scroll::-webkit-scrollbar { display: none; }
+    .chips-scroll + .chips-scroll, .chips-wrap { margin-top: 6px; }
+    .chips-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .chip {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text-main);
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s, color 0.15s;
+    }
+    .chip.active {
+      background: var(--text-main);
+      color: #fff;
+      border-color: var(--text-main);
+    }
+    .chip.toggle-only.active {
+      background: var(--green);
+      border-color: var(--green);
+      color: #fff;
+    }
+
+    /* Legend */
+    .legend {
+      position: fixed;
+      bottom: 28px;
+      left: 12px;
+      z-index: 9;
+      background: var(--bg-glass);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 6px 10px;
+      display: flex;
+      gap: 10px;
+      font-size: 11px;
+      font-weight: 600;
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.1);
+    }
+    .legend-item { display: flex; align-items: center; gap: 4px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+
+    /* MapLibre custom marker (нельзя задавать position: relative, чтобы не сбить position: absolute от .maplibregl-marker) */
+    .marker-wrap {
+      width: 40px;
+      height: 44px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .azs-pin {
+      width: 36px;
+      height: 36px;
+      border-radius: 50% 50% 50% 0;
+      transform: rotate(-45deg);
+      border: 2.5px solid #fff;
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.15s ease;
+    }
+    .marker-wrap:hover .azs-pin {
+      transform: rotate(-45deg) scale(1.12);
+    }
+    .azs-pin-inner {
+      transform: rotate(45deg);
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+    }
+    .azs-pin-inner img {
+      width: 20px;
+      height: 20px;
+      object-fit: contain;
+      display: block;
+    }
+    .truck-badge {
+      position: absolute;
+      top: -2px;
+      right: -2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #fff;
+      border: 1.5px solid #d97706;
+      font-size: 9px;
+      line-height: 13px;
+      text-align: center;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+    }
+
+    /* Bottom sheet station card */
+    .sheet {
+      position: fixed;
+      left: 0; right: 0; bottom: 0;
+      z-index: 20;
+      background: #fff;
+      border-radius: 20px 20px 0 0;
+      padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
+      box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.18);
+      max-width: 680px;
+      margin: 0 auto;
+      transform: translateY(110%);
+      transition: transform 0.22s ease-out;
+    }
+    .sheet.open { transform: translateY(0); }
+
+    .sheet-handle {
+      width: 38px; height: 4px;
+      background: #cbd5e1;
+      border-radius: 999px;
+      margin: 0 auto 10px;
+    }
+
+    .sheet-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+    }
+
+    .brand-tag {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 6px;
+      margin-bottom: 4px;
+      text-transform: uppercase;
+    }
+    .brand-rosneft { background: #fef3c7; color: #b45309; }
+    .brand-lukoil { background: #fee2e2; color: #b91c1c; }
+    .brand-gazprom { background: #dbeafe; color: #1d4ed8; }
+
+    .sheet-address {
+      font-size: 17px;
+      font-weight: 700;
+      line-height: 1.25;
+    }
+
+    .sheet-time {
+      margin-top: 4px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .close-btn {
+      border: none;
+      background: var(--gray-bg);
+      color: var(--text-main);
+      width: 30px; height: 30px;
+      border-radius: 50%;
+      font-size: 15px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .truck-banner {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--amber-bg);
+      color: #92400e;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .fuels-grid {
+      margin-top: 12px;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 6px;
+    }
+    .fuel-box {
+      border-radius: 10px;
+      padding: 8px 4px;
+      text-align: center;
+      border: 1px solid var(--border);
+    }
+    .fuel-box.yes { background: var(--green-bg); color: #166534; }
+    .fuel-box.no { background: var(--red-bg); color: #991b1b; }
+    .fuel-box.unk { background: var(--gray-bg); color: var(--gray); }
+    .fuel-name { font-size: 12px; font-weight: 700; }
+    .fuel-val { font-size: 13px; font-weight: 700; margin-top: 2px; }
+
+    .quote-box {
+      margin-top: 10px;
+      padding: 9px 11px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border-left: 3px solid var(--accent);
+      font-size: 13px;
+      color: #334155;
+      line-height: 1.35;
+    }
+
+    .route-btn {
+      margin-top: 12px;
+      width: 100%;
+      display: inline-flex;
+      justify-content: center;
+      align-items: center;
+      padding: 11px 14px;
+      border-radius: 12px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      border: none;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="top-panel">
+    <div class="header-row">
+      <div class="title-wrap">
+        <span class="title">⛽ Топливо Краснодар</span>
+        <span class="stats-pill" id="statsPill">Загрузка…</span>
+      </div>
+      <button class="refresh-btn" id="refreshBtn" onclick="loadStations()">↻ Обновить</button>
+    </div>
+
+    <div class="chips-scroll" id="fuelFilters">
+      <button class="chip active" data-fuel="all">Все марки</button>
+      <button class="chip" data-fuel="92">АИ-92</button>
+      <button class="chip" data-fuel="95">АИ-95</button>
+      <button class="chip" data-fuel="95_pulsar">95+</button>
+      <button class="chip" data-fuel="100">АИ-100</button>
+      <button class="chip" data-fuel="dt">ДТ</button>
+      <button class="chip toggle-only" id="onlyAvailBtn">Только ✅</button>
+    </div>
+
+    <div class="chips-wrap" id="brandFilters">
+      <button class="chip active" data-brand="all">Все сети</button>
+      <button class="chip" data-brand="Роснефть">Роснефть</button>
+      <button class="chip" data-brand="Лукойл">Лукойл</button>
+      <button class="chip" data-brand="Газпромнефть">Газпромнефть</button>
+      <button class="chip" data-brand="Русойл">Русойл</button>
+      <button class="chip" data-brand="Teboil">Teboil</button>
+      <button class="chip" data-brand="Газпром">Газпром</button>
+      <button class="chip" data-brand="PNB">PNB</button>
+      <button class="chip" data-brand="Опти">Опти</button>
+      <button class="chip" data-brand="СитиОйл">СитиОйл</button>
+    </div>
+  </div>
+
+  <div class="legend">
+    <span class="legend-item"><i class="dot" style="background:#16a34a"></i>Есть</span>
+    <span class="legend-item"><i class="dot" style="background:#0ea5e9"></i>Только ДТ</span>
+    <span class="legend-item"><i class="dot" style="background:#d97706"></i>Бензовоз</span>
+    <span class="legend-item"><i class="dot" style="background:#dc2626"></i>Нет</span>
+    <span class="legend-item"><i class="dot" style="background:#64748b"></i>Нет данных</span>
+  </div>
+
+  <div class="sheet" id="stationSheet">
+    <div class="sheet-handle"></div>
+    <div id="sheetBody"></div>
+  </div>
+
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script>
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+    }
+
+    const map = new maplibregl.Map({
+      container: "map",
+      style: "https://tiles.openfreemap.org/styles/liberty",
+      center: [38.978, 45.042],
+      zoom: 11.8,
+      pitch: 25
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
+    map.addControl(new maplibregl.GeolocateControl({
+      positionOptions: { enableHighAccuracy: true },
+      trackUserLocation: true
+    }), "bottom-right");
+
+    let allStations = [];
+    let activeMarkers = [];
+    const selectedFuels = new Set();
+    const selectedBrands = new Set();
+    let onlyAvailable = false;
+    let selectedStationId = null;
+
+    const COLOR_MAP = {
+      available: "#16a34a",
+      diesel_only: "#0ea5e9",
+      truck: "#d97706",
+      empty: "#dc2626",
+      unknown: "#64748b"
+    };
+
+    const BRAND_ICON_FILES = {
+      "Роснефть": "Роснефть.png",
+      "Лукойл": "лукойл.png",
+      "Газпромнефть": "ГПН.png",
+      "Русойл": "русойл.png",
+      "Teboil": "teboil.jpg",
+      "PNB": "pnb.png",
+      "Газпром": "газпром.jpg",
+      "Опти": "опти.png",
+      "СитиОйл": "ситиойл.png"
+    };
+
+    const BRAND_SHORT = {
+      "Teboil": "TB",
+      "PNB": "PNB",
+      "Атан": "АТ",
+      "СитиОйл": "СО",
+      "Опти": "ОП",
+      "Газпром": "ГП"
+    };
+
+    function getBrandIconHtml(brand, sizePx = 20) {
+      const file = BRAND_ICON_FILES[brand];
+      if (file) {
+        const src = `icons/${encodeURIComponent(file)}`;
+        return `<img src="${src}" alt="" style="width:${sizePx}px;height:${sizePx}px;object-fit:contain;display:block;border-radius:3px;" />`;
+      }
+      const short = BRAND_SHORT[brand] || "АЗС";
+      return `<span style="font-size:${Math.round(sizePx * 0.48)}px;font-weight:800;color:#0f172a;letter-spacing:-0.4px;">${esc(short)}</span>`;
+    }
+
+    function effectiveStatus(st) {
+      if (st.is_stale) return "unknown";
+      if (st.is_truck_active) return "truck";
+      if (selectedFuels.size === 0) return st.status;
+      const supported = Array.isArray(st.supported_fuels) ? st.supported_fuels : [];
+      const activeFuels = [...selectedFuels].filter(f => !supported.length || supported.includes(f));
+      const hasAnySelected = activeFuels.some(f => (st.fuels[f] || "?").trim().toLowerCase() === "есть");
+      if (hasAnySelected) {
+        return st.status === "diesel_only" ? "diesel_only" : "available";
+      }
+      if (activeFuels.some(f => (st.fuels[f] || "?").trim().toLowerCase() === "нет")) return "empty";
+      return "unknown";
+    }
+
+    function createPinElement(st, effStatus) {
+      const color = COLOR_MAP[effStatus] || COLOR_MAP.unknown;
+
+      const wrap = document.createElement("div");
+      wrap.className = "marker-wrap";
+
+      const pin = document.createElement("div");
+      pin.className = "azs-pin";
+      pin.style.background = color;
+
+      const inner = document.createElement("span");
+      inner.className = "azs-pin-inner";
+      inner.innerHTML = getBrandIconHtml(st.brand, 20);
+
+      pin.appendChild(inner);
+      wrap.appendChild(pin);
+
+      if (effStatus === "truck") {
+        const badge = document.createElement("span");
+        badge.className = "truck-badge";
+        badge.textContent = "🚛";
+        wrap.appendChild(badge);
+      }
+
+      return wrap;
+    }
+
+    function formatMinutesAgo(mins) {
+      if (mins === null || mins === undefined) return "Пока нет свежих данных (за последние 8 часов)";
+      if (mins < 1) return "Обновлено только что";
+      if (mins < 60) return `Обновлено ${mins} мин назад`;
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      return `Обновлено ${h} ч ${m} мин назад`;
+    }
+
+    function brandClass(brand) {
+      if (brand === "Роснефть") return "brand-rosneft";
+      if (brand === "Лукойл" || brand === "Русойл") return "brand-lukoil";
+      return "brand-gazprom";
+    }
+
+    function fuelCell(label, val) {
+      const v = (val || "?").trim().toLowerCase();
+      let cls = "unk", icon = "—";
+      if (v === "есть") { cls = "yes"; icon = "✅"; }
+      else if (v === "нет") { cls = "no"; icon = "❌"; }
+      return `<div class="fuel-box ${cls}"><div class="fuel-name">${label}</div><div class="fuel-val">${icon}</div></div>`;
+    }
+
+    function esc(str) {
+      return String(str || "").replace(/[&<>"']/g, s => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+      }[s]));
+    }
+
+    function openSheet(st) {
+      selectedStationId = st.id;
+      const body = document.getElementById("sheetBody");
+
+      let statusBlock = "";
+      if (st.is_truck_active) {
+        statusBlock = `<div class="truck-banner">🚛 Бензовоз: ${esc(st.fuel_truck)}<br><small>Во время слива заправка закрыта для всех видов топлива.</small></div>`;
+      } else {
+        const FUEL_LABELS = [
+          ["92", "92"],
+          ["95", "95"],
+          ["95_pulsar", "95+"],
+          ["100", "100"],
+          ["dt", "ДТ"]
+        ];
+        const supported = Array.isArray(st.supported_fuels) && st.supported_fuels.length
+          ? st.supported_fuels
+          : FUEL_LABELS.map(x => x[0]);
+        const visibleFuels = FUEL_LABELS.filter(([key]) => supported.includes(key));
+        statusBlock = `
+          <div class="fuels-grid" style="grid-template-columns: repeat(${visibleFuels.length}, 1fr);">
+            ${visibleFuels.map(([key, label]) => fuelCell(label, st.fuels[key])).join("")}
+          </div>`;
+      }
+
+      body.innerHTML = `
+        <div class="sheet-header">
+          <div>
+            <span class="brand-tag ${brandClass(st.brand)}" style="display:inline-flex;align-items:center;gap:5px;">${getBrandIconHtml(st.brand, 15)}${esc(st.brand)}</span>
+            <div class="sheet-address">${esc(st.address)}</div>
+            <div class="sheet-time">${formatMinutesAgo(st.minutes_ago)}</div>
+          </div>
+          <button class="close-btn" onclick="closeSheet()">✕</button>
+        </div>
+        ${statusBlock}
+        <button class="route-btn" onclick="openExternal('${esc(st.yandex_url)}')">🗺 Открыть в Яндекс Картах</button>
+      `;
+
+      document.getElementById("stationSheet").classList.add("open");
+    }
+
+    function closeSheet() {
+      selectedStationId = null;
+      document.getElementById("stationSheet").classList.remove("open");
+    }
+
+    function openExternal(url) {
+      if (tg && tg.openLink) {
+        tg.openLink(url);
+      } else {
+        window.open(url, "_blank");
+      }
+    }
+
+    function renderMarkers() {
+      for (const m of activeMarkers) m.remove();
+      activeMarkers = [];
+
+      let shown = 0, availCount = 0;
+
+      for (const st of allStations) {
+        if (!st.latitude || !st.longitude) continue;
+        if (selectedBrands.size > 0 && !selectedBrands.has(st.brand)) continue;
+        if (selectedFuels.size > 0 && Array.isArray(st.supported_fuels) && ![...selectedFuels].some(f => st.supported_fuels.includes(f))) continue;
+
+        const eff = effectiveStatus(st);
+        const isInStock = eff === "available" || eff === "diesel_only";
+        if (isInStock) availCount++;
+        if (onlyAvailable && !isInStock) continue;
+
+        shown++;
+        const el = createPinElement(st, eff);
+        el.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openSheet(st);
+          map.flyTo({ center: [st.longitude, st.latitude], zoom: Math.max(map.getZoom(), 14), duration: 450 });
+        });
+
+        const marker = new maplibregl.Marker({ element: el, anchor: "bottom" })
+          .setLngLat([st.longitude, st.latitude])
+          .addTo(map);
+
+        activeMarkers.push(marker);
+      }
+
+      document.getElementById("statsPill").textContent = `АЗС: ${shown} • ✅ ${availCount}`;
+
+      if (selectedStationId) {
+        const current = allStations.find(s => s.id === selectedStationId);
+        if (current) openSheet(current);
+      }
+    }
+
+    function getStationsDataUrl() {
+      const params = new URLSearchParams(window.location.search);
+      const customUrl = params.get("data");
+      if (customUrl) return customUrl;
+
+      const host = window.location.hostname || "";
+      if (host.endsWith(".github.io")) {
+        const owner = host.slice(0, -".github.io".length);
+        const segs = window.location.pathname.split("/").filter(Boolean);
+        const repo = (segs.length > 0 && segs[0].toLowerCase() !== "index.html") ? segs[0] : host;
+        return `https://raw.githubusercontent.com/${owner}/${repo}/data/stations_data.json?t=${Date.now()}`;
+      }
+      return `/api/stations?t=${Date.now()}`;
+    }
+
+    function normalizeStationFreshness(st) {
+      if (!st || !st.updated_at) {
+        return {
+          ...st,
+          minutes_ago: null,
+          is_stale: true,
+          status: "unknown",
+          is_truck_active: false,
+          fuel_truck: "",
+          fuels: { "92": "?", "95": "?", "95_pulsar": "?", "100": "?", "dt": "?" },
+          latest_quote: ""
+        };
+      }
+      const parsedMs = Date.parse(st.updated_at);
+      if (Number.isNaN(parsedMs)) {
+        return st;
+      }
+      const mins = Math.max(0, Math.floor((Date.now() - parsedMs) / 60000));
+      const isStale = mins > 480;
+      if (isStale) {
+        return {
+          ...st,
+          minutes_ago: mins,
+          is_stale: true,
+          status: "unknown",
+          is_truck_active: false,
+          fuel_truck: "",
+          fuels: { "92": "?", "95": "?", "95_pulsar": "?", "100": "?", "dt": "?" },
+          latest_quote: ""
+        };
+      }
+      return {
+        ...st,
+        minutes_ago: mins,
+        is_stale: false
+      };
+    }
+
+    async function loadStations() {
+      const btn = document.getElementById("refreshBtn");
+      btn.textContent = "⏳ …";
+      try {
+        const resp = await fetch(getStationsDataUrl(), { cache: "no-store" });
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const data = await resp.json();
+        allStations = (data.stations || []).map(normalizeStationFreshness);
+        renderMarkers();
+      } catch (e) {
+        document.getElementById("statsPill").textContent = "Ошибка сети";
+      } finally {
+        btn.textContent = "↻ Обновить";
+      }
+    }
+
+    const allFuelsBtn = document.querySelector('#fuelFilters .chip[data-fuel="all"]');
+    document.querySelectorAll("#fuelFilters .chip[data-fuel]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const fuel = btn.dataset.fuel;
+        if (fuel === "all") {
+          selectedFuels.clear();
+          document.querySelectorAll("#fuelFilters .chip[data-fuel]").forEach(b => b.classList.remove("active"));
+          allFuelsBtn.classList.add("active");
+        } else {
+          if (selectedFuels.has(fuel)) {
+            selectedFuels.delete(fuel);
+            btn.classList.remove("active");
+          } else {
+            selectedFuels.add(fuel);
+            btn.classList.add("active");
+          }
+          if (selectedFuels.size === 0) {
+            allFuelsBtn.classList.add("active");
+          } else {
+            allFuelsBtn.classList.remove("active");
+          }
+        }
+        renderMarkers();
+      });
+    });
+
+    document.getElementById("onlyAvailBtn").addEventListener("click", (e) => {
+      onlyAvailable = !onlyAvailable;
+      e.target.classList.toggle("active", onlyAvailable);
+      renderMarkers();
+    });
+
+    const allBrandsBtn = document.querySelector('#brandFilters .chip[data-brand="all"]');
+    document.querySelectorAll("#brandFilters .chip[data-brand]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const brand = btn.dataset.brand;
+        if (brand === "all") {
+          selectedBrands.clear();
+          document.querySelectorAll("#brandFilters .chip[data-brand]").forEach(b => b.classList.remove("active"));
+          allBrandsBtn.classList.add("active");
+        } else {
+          if (selectedBrands.has(brand)) {
+            selectedBrands.delete(brand);
+            btn.classList.remove("active");
+          } else {
+            selectedBrands.add(brand);
+            btn.classList.add("active");
+          }
+          if (selectedBrands.size === 0) {
+            allBrandsBtn.classList.add("active");
+          } else {
+            allBrandsBtn.classList.remove("active");
+          }
+        }
+        renderMarkers();
+      });
+    });
+
+    map.on("click", closeSheet);
+
+    loadStations();
+    setInterval(loadStations, 60000);
+  </script>
+</body>
+</html>
